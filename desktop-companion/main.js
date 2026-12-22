@@ -4,12 +4,14 @@ const path = require("node:path");
 
 let petWindow;
 let chatWindow;
+let isQuitting = false;
 const urlFile = path.join(__dirname, "assistant-url.txt");
 
 function assistantUrl() {
   try {
     const value = fs.readFileSync(urlFile, "utf8").split(/\r?\n/).map(line => line.trim()).find(line => line && !line.startsWith("#")) || "";
-    if (/^https:\/\//i.test(value)) return value;
+    const url = new URL(value);
+    if (url.protocol === "https:" || (url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname))) return url.href;
   } catch (_) {}
   return "";
 }
@@ -42,14 +44,18 @@ function makeChat() {
       if (!chatWindow || chatWindow.isDestroyed() || !petWindow || petWindow.isDestroyed()) return;
       try {
         const state = await chatWindow.webContents.executeJavaScript(`(() => {
-          if (window.speechSynthesis && window.speechSynthesis.speaking) return 'speaking';
-          if (document.querySelector('#mic.listening')) return 'listening';
-          if ([...document.querySelectorAll('.msg')].some(el => el.textContent === '잠깐만요…')) return 'thinking';
+          const state = document.body.dataset.state;
+          if (['idle', 'listening', 'thinking', 'speaking'].includes(state)) return state;
           return 'idle';
         })()`);
         petWindow.webContents.send("buddy-state", state);
       } catch (_) {}
     }, 300);
+  });
+  chatWindow.on("close", event => {
+    if (isQuitting) return;
+    event.preventDefault();
+    chatWindow.hide();
   });
   chatWindow.on("closed", () => { clearInterval(poll); chatWindow = null; if (petWindow && !petWindow.isDestroyed()) petWindow.webContents.send("buddy-state", "idle"); });
   if (target) chatWindow.loadURL(target);
@@ -57,7 +63,14 @@ function makeChat() {
 }
 
 ipcMain.on("open-chat", makeChat);
+ipcMain.on("move-pet", (_event, deltaX, deltaY) => {
+  if (!petWindow || petWindow.isDestroyed()) return;
+  if (!Number.isFinite(deltaX) || !Number.isFinite(deltaY)) return;
+  const [x, y] = petWindow.getPosition();
+  petWindow.setPosition(x + Math.round(deltaX), y + Math.round(deltaY));
+});
 ipcMain.on("quit-app", () => app.quit());
+app.on("before-quit", () => { isQuitting = true; });
 
 app.whenReady().then(() => {
   // Let the assistant page use speech input after the user enables it in the page.

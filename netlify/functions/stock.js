@@ -76,6 +76,7 @@ async function companyFinancials(symbol) {
 exports.handler = async event => {
   if (event.httpMethod !== "GET") return { statusCode: 405, body: "Method not allowed" };
   const query = String(event.queryStringParameters?.q || "").trim().slice(0, 60);
+  const quoteOnly = event.queryStringParameters?.quoteOnly === "1";
   if (!query) return { statusCode: 400, body: JSON.stringify({ error: "종목명이나 종목 코드를 입력해 주세요." }) };
 
   try {
@@ -84,12 +85,15 @@ exports.handler = async event => {
     else if (/^[A-Za-z0-9.^=_-]{1,20}$/.test(query) && /[A-Za-z.]/.test(query)) symbol = query.toUpperCase();
     else {
       const search = await json(`https://query1.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(query)}&quotesCount=8&newsCount=0`);
-      const equity = (search.quotes || []).find(item => item.quoteType === "EQUITY" && item.symbol);
+      const equities = (search.quotes || []).filter(item => item.quoteType === "EQUITY" && item.symbol);
+      const equity = /[가-힣]/.test(query)
+        ? equities.find(item => /\.(?:KS|KQ)$/i.test(item.symbol)) || equities[0]
+        : equities[0];
       if (!equity) return { statusCode: 404, body: JSON.stringify({ error: "종목을 찾지 못했어요. 정확한 종목명이나 코드로 다시 검색해 주세요." }) };
       symbol = equity.symbol;
     }
 
-    const chart = await json(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?range=1y&interval=1d&events=div%2Csplits`);
+    const chart = await json(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?range=${quoteOnly ? "5d" : "1y"}&interval=1d&events=div%2Csplits`);
     const result = chart.chart?.result?.[0];
     if (!result) return { statusCode: 404, body: JSON.stringify({ error: "이 종목의 최근 시세를 찾지 못했어요." }) };
     const meta = result.meta || {};
@@ -102,15 +106,19 @@ exports.handler = async event => {
     };
     const stamp = meta.regularMarketTime || result.timestamp?.at(-1) || Math.floor(Date.now() / 1000);
     const currency = meta.currency || "";
-    const priceText = `${currency === "USD" ? "$" : ""}${price.toLocaleString("en-US", { maximumFractionDigits: 2 })}${currency && currency !== "USD" ? ` ${currency}` : ""}`;
+    const formattedPrice = price.toLocaleString("en-US", { maximumFractionDigits: 2 });
+    const priceText = currency === "KRW" ? `${formattedPrice}원` : `${currency === "USD" ? "$" : ""}${formattedPrice}${currency && currency !== "USD" ? ` ${currency}` : ""}`;
     const name = meta.longName || meta.shortName || symbol;
     const asOf = new Date(stamp * 1000).toLocaleString("ko-KR", { timeZone: "Asia/Seoul", dateStyle: "medium", timeStyle: "short" });
     const prices = closes.slice(-252);
     let fundamentals;
-    try { fundamentals = await companyFinancials(symbol); }
-    catch (error) {
-      console.error("DART financial lookup failed", error.message);
-      fundamentals = { financials: [], financialsNote: "DART 재무제표 조회에 실패했습니다. 주가와 가격 흐름만 분석합니다." };
+    if (quoteOnly) fundamentals = { financials: [], financialsNote: "현재 시세 조회" };
+    else {
+      try { fundamentals = await companyFinancials(symbol); }
+      catch (error) {
+        console.error("DART financial lookup failed", error.message);
+        fundamentals = { financials: [], financialsNote: "DART 재무제표 조회에 실패했습니다. 주가와 가격 흐름만 분석합니다." };
+      }
     }
     const quote = {
       name, symbol, currency, price, priceText, asOf,
