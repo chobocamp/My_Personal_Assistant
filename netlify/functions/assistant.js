@@ -1,6 +1,7 @@
 // Netlify 환경 변수: GEMINI_API_KEY (필수), GEMINI_MODEL (선택)
 exports.handler = async (event) => {
-  if (event.httpMethod !== "POST") return { statusCode: 405, body: "Method not allowed" };
+  if (event.httpMethod === "GET") return { statusCode: 200, headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ok: true, service: "Gemini assistant" }) };
+  if (event.httpMethod !== "POST") return { statusCode: 405, headers: { "Content-Type": "application/json" }, body: JSON.stringify({ error: "POST 요청만 지원합니다." }) };
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) return { statusCode: 503, body: JSON.stringify({ error: "Netlify 환경 변수에 GEMINI_API_KEY를 설정해 주세요." }) };
 
@@ -27,8 +28,15 @@ exports.handler = async (event) => {
     });
     const result = await response.json();
     if (!response.ok) {
-      console.error("Gemini API error", response.status, result.error?.message);
-      return { statusCode: 502, body: JSON.stringify({ error: "Gemini 응답을 받지 못했어요. API 키와 사용 한도를 확인해 주세요." }) };
+      const providerError = result.error || {};
+      const code = String(providerError.status || providerError.code || "");
+      const detail = String(providerError.message || "").toLowerCase();
+      console.error("Gemini API error", response.status, code, providerError.message);
+      let hint = "Gemini 설정과 모델 이름을 확인해 주세요.";
+      if (code === "RESOURCE_EXHAUSTED" || response.status === 429) hint = "Gemini 사용량 또는 무료 이용 한도에 도달했는지 확인해 주세요.";
+      else if (code === "PERMISSION_DENIED" || /api key|api_key_invalid|permission/i.test(detail)) hint = "GEMINI_API_KEY가 올바른지, 해당 키에서 Gemini API를 사용할 수 있는지 확인해 주세요.";
+      else if (code === "NOT_FOUND" || response.status === 404) hint = "GEMINI_MODEL 모델 이름을 확인해 주세요.";
+      return { statusCode: 502, body: JSON.stringify({ error: `Gemini 오류 ${code || response.status}: ${hint}` }) };
     }
     const reply = result.candidates?.[0]?.content?.parts?.map(part => part.text || "").join("").trim();
     if (!reply) return { statusCode: 502, body: JSON.stringify({ error: "Gemini가 답변을 만들지 못했어요. 다시 말씀해 주세요." }) };
