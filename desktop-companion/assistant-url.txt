@@ -1,0 +1,2 @@
+# 여기에 AI 비서 Netlify 주소를 한 줄로 입력하세요.
+# 예: https://my-ai-assistant.netlify.app

@@ -1,0 +1,13 @@
+{
+  "name": "오늘, 비서 - AI 음성 대화",
+  "short_name": "오늘 비서",
+  "description": "날씨와 뉴스를 알려주고 음성으로 대화하는 AI 비서",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f5f7f5",
+  "theme_color": "#f5f7f5",
+  "icons": [
+    { "src": "assistant-icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+  ]
+}

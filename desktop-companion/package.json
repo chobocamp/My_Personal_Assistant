@@ -1,0 +1,9 @@
+{
+  "name": "today-assistant-desktop-pet",
+  "version": "1.0.0",
+  "description": "Always-on-top desktop companion for the Today Assistant",
+  "main": "main.js",
+  "private": true,
+  "scripts": { "start": "electron ." },
+  "devDependencies": { "electron": "^45.8.2" }
+}
