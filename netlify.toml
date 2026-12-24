@@ -7,3 +7,6 @@
   [headers.values]
     Access-Control-Allow-Origin = "*"
     X-Content-Type-Options = "nosniff"
+
+[dev]
+  port = 8889

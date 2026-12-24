@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, session } = require("electron");
+const { app, BrowserWindow, ipcMain, shell } = require("electron");
 const fs = require("node:fs");
 const path = require("node:path");
 
@@ -30,36 +30,24 @@ function makePet() {
 }
 
 function makeChat() {
-  if (chatWindow && !chatWindow.isDestroyed()) { chatWindow.show(); chatWindow.focus(); return; }
   const target = assistantUrl();
+  if (target) {
+    shell.openExternal(target).catch(error => console.error("Could not open assistant in the default browser", error));
+    return;
+  }
+  if (chatWindow && !chatWindow.isDestroyed()) { chatWindow.show(); chatWindow.focus(); return; }
   chatWindow = new BrowserWindow({
     width: 460, height: 760, minWidth: 360, minHeight: 520,
     title: "오늘, 비서", autoHideMenuBar: true,
     webPreferences: { preload: path.join(__dirname, "preload.js"), contextIsolation: true, nodeIntegration: false }
-  });
-  let poll;
-  chatWindow.webContents.on("did-finish-load", () => {
-    clearInterval(poll);
-    poll = setInterval(async () => {
-      if (!chatWindow || chatWindow.isDestroyed() || !petWindow || petWindow.isDestroyed()) return;
-      try {
-        const state = await chatWindow.webContents.executeJavaScript(`(() => {
-          const state = document.body.dataset.state;
-          if (['idle', 'listening', 'thinking', 'speaking'].includes(state)) return state;
-          return 'idle';
-        })()`);
-        petWindow.webContents.send("buddy-state", state);
-      } catch (_) {}
-    }, 300);
   });
   chatWindow.on("close", event => {
     if (isQuitting) return;
     event.preventDefault();
     chatWindow.hide();
   });
-  chatWindow.on("closed", () => { clearInterval(poll); chatWindow = null; if (petWindow && !petWindow.isDestroyed()) petWindow.webContents.send("buddy-state", "idle"); });
-  if (target) chatWindow.loadURL(target);
-  else chatWindow.loadFile(path.join(__dirname, "setup.html"));
+  chatWindow.on("closed", () => { chatWindow = null; if (petWindow && !petWindow.isDestroyed()) petWindow.webContents.send("buddy-state", "idle"); });
+  chatWindow.loadFile(path.join(__dirname, "setup.html"));
 }
 
 ipcMain.on("open-chat", makeChat);
@@ -73,12 +61,6 @@ ipcMain.on("quit-app", () => app.quit());
 app.on("before-quit", () => { isQuitting = true; });
 
 app.whenReady().then(() => {
-  // Let the assistant page use speech input after the user enables it in the page.
-  session.defaultSession.setPermissionRequestHandler((webContents, permission, callback) => {
-    if (permission !== "media") return callback(false);
-    const allowed = assistantUrl();
-    callback(Boolean(allowed && webContents.getURL().startsWith(allowed)));
-  });
   makePet();
   app.on("activate", () => { if (BrowserWindow.getAllWindows().length === 0) makePet(); });
 });

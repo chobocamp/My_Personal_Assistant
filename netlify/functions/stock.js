@@ -4,8 +4,57 @@ let dartCompanies;
 
 async function json(url) {
   const response = await fetch(url, { headers });
-  if (!response.ok) throw new Error(`Quote source returned ${response.status}`);
+  if (!response.ok) throw new Error(`Quote source returned HTTP ${response.status}`);
   return response.json();
+}
+
+async function naverDomesticQuote(query, quoteOnly) {
+  let code = query.match(/^(\d{6})(?:\.(?:KS|KQ))?$/i)?.[1];
+  let name = query;
+  if (!code) {
+    const found = await json(`https://m.stock.naver.com/front-api/search/autoComplete?query=${encodeURIComponent(query)}&target=stock`);
+    const items = found.result?.items || [];
+    const item = items.find(x => String(x.code || "").match(/^\d{6}$/) && String(x.name || "").trim() === query)
+      || items.find(x => String(x.code || "").match(/^\d{6}$/));
+    if (!item) return null;
+    code = String(item.code);
+    name = String(item.name || query);
+  }
+  const pageSize = quoteOnly ? 2 : 100;
+  const pageCount = quoteOnly ? 1 : 3;
+  const rows = [];
+  for (let page = 1; page <= pageCount; page++) {
+    const batch = await json(`https://m.stock.naver.com/api/stock/${code}/price?pageSize=${pageSize}&page=${page}`);
+    if (!Array.isArray(batch) || !batch.length) break;
+    rows.push(...batch);
+    if (batch.length < pageSize) break;
+  }
+  if (!Array.isArray(rows) || !rows.length) throw new Error(`Naver daily prices empty for ${code}`);
+  const closes = rows.map(row => Number(String(row.closePrice || "").replace(/,/g, ""))).filter(Number.isFinite);
+  if (!closes.length) throw new Error(`Naver daily close missing for ${code}`);
+  const latest = rows[0];
+  const price = Number(String(latest.closePrice).replace(/,/g, ""));
+  const date = String(latest.localTradedAt || "");
+  const stamp = date ? new Date(`${date}T12:00:00+09:00`) : new Date();
+  const prior = Number(String(rows[1]?.closePrice || "").replace(/,/g, ""));
+  const change = days => {
+    const before = Number(String(rows[Math.min(days, rows.length - 1)]?.closePrice || "").replace(/,/g, ""));
+    return before > 0 ? Number(((price / before - 1) * 100).toFixed(2)) : null;
+  };
+  const priceText = `${price.toLocaleString("ko-KR")}원`;
+  let fundamentals = quoteOnly ? { financials: [], financialsNote: "현재 시세 조회" } : await companyFinancials(`${code}.KS`).catch(error => {
+    console.error("DART financial lookup failed", error.message);
+    return { financials: [], financialsNote: "DART 재무제표 조회에 실패했습니다. 종가와 가격 흐름만 분석합니다." };
+  });
+  return {
+    name, symbol: `${code}.KS`, currency: "KRW", price, priceText,
+    asOf: `${date || stamp.toLocaleDateString("sv-SE", { timeZone: "Asia/Seoul" })} 종가`,
+    previousClose: Number.isFinite(prior) ? prior : null,
+    returns: { "1거래일": change(1), "1주": change(5), "1개월": change(21), "3개월": change(63), "6개월": change(126) },
+    yearHigh: Math.max(...closes), yearLow: Math.min(...closes),
+    volume: Number(String(latest.accumulatedTradingVolume || "").replace(/,/g, "")) || null,
+    source: "네이버 증권 일별 종가", ...fundamentals
+  };
 }
 
 async function dartCompanyCodes(apiKey) {
@@ -80,6 +129,12 @@ exports.handler = async event => {
   if (!query) return { statusCode: 400, body: JSON.stringify({ error: "종목명이나 종목 코드를 입력해 주세요." }) };
 
   try {
+    // Korean listed shares use Naver's daily close feed first; Yahoo's public
+    // endpoint can rate-limit serverless requests and return intermittent 429s.
+    if (/^[가-힣]/.test(query) || /^\d{6}(?:\.(?:KS|KQ))?$/i.test(query)) {
+      const quote = await naverDomesticQuote(query, quoteOnly);
+      if (quote) return { statusCode: 200, headers: { "Cache-Control": "public, max-age=60" }, body: JSON.stringify(quote) };
+    }
     let symbol;
     if (/^\d{6}$/.test(query)) symbol = `${query}.KS`;
     else if (/^[A-Za-z0-9.^=_-]{1,20}$/.test(query) && /[A-Za-z.]/.test(query)) symbol = query.toUpperCase();
@@ -131,6 +186,6 @@ exports.handler = async event => {
     return { statusCode: 200, headers: { "Cache-Control": "public, max-age=60" }, body: JSON.stringify(quote) };
   } catch (error) {
     console.error("Stock quote lookup failed", error.message);
-    return { statusCode: 502, body: JSON.stringify({ error: "시세를 가져오지 못했어요. 잠시 후 다시 시도해 주세요." }) };
+    return { statusCode: 502, body: JSON.stringify({ error: `주식 시세 제공처 조회 실패: ${error.message}. 잠시 후 다시 시도해 주세요.` }) };
   }
 };
