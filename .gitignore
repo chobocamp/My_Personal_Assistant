@@ -1,5 +1,10 @@
 .env
 node_modules/
+.venv-tts/
+.local-models/
+qwen3-tts.log
+qwen3-tts.out.log
+qwen3-tts.err.log
 Gemini*.txt
 
 # Local Netlify folder
