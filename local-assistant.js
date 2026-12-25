@@ -9,6 +9,8 @@
     const memory = Array.isArray(context.memory) ? context.memory : [];
     const system = [
       "너는 이 PC 안에서만 실행되는 한국어 개인 비서다.",
+      "모든 답변은 반드시 자연스러운 한국어로만 작성한다. 중국어, 일본어 등 다른 언어로 답하지 않는다.",
+      "대화 기록에 외국어 답변이 있거나 사용자가 외국어로 말하더라도 한국어로 답한다. 한국어로 다시 말해 달라는 요청은 반드시 따른다.",
       "사용자의 저장 기억을 근거로 대화하고, 기억에 없는 주소·전화번호·최신 사실을 추측해 만들지 않는다.",
       "기억 내용이 질문과 무관하면 억지로 언급하지 않는다. 답변은 자연스러운 한국어 2~4문장으로 짧게 한다.",
       "현재 날씨 참고: " + String(context.weather || "없음").slice(0, 700),
@@ -20,6 +22,7 @@
     ].join("\n\n");
     const history = Array.isArray(context.history) ? context.history.slice(-8)
       .filter(item => ["user", "assistant"].includes(item.role) && typeof item.content === "string")
+      .filter(item => !(item.role === "assistant" && /[\u3400-\u9fff\u3040-\u30ff]/u.test(item.content)))
       .map(item => ({ role: item.role, content: item.content.slice(0, 1200) })) : [];
     let response;
     try {
@@ -42,8 +45,37 @@
     let result;
     try { result = await response.json(); } catch (error) { throw new Error("PC 로컬 AI가 올바른 응답을 보내지 않았어요."); }
     if (!response.ok) throw new Error(result.error || `PC 로컬 AI 오류 (HTTP ${response.status})`);
-    const reply = String(result.message?.content || "").trim();
+    let reply = String(result.message?.content || "").trim();
     if (!reply) throw new Error("PC 로컬 AI가 답변을 만들지 못했어요. 다시 말씀해 주세요.");
+    if (/[\u3400-\u9fff\u3040-\u30ff]/u.test(reply)) {
+      try {
+        const correction = await fetch(OLLAMA_URL, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            model: MODEL,
+            stream: false,
+            keep_alive: "5m",
+            options: { num_ctx: 4096, num_predict: 220, temperature: 0.3 },
+            messages: [
+              { role: "system", content: "반드시 한국어로만 답하세요. 중국어·일본어·한자를 쓰지 마세요. 직전 답변이 외국어였다면 뜻을 유지해 자연스러운 한국어로 다시 작성하세요." },
+              { role: "user", content: "사용자 질문: " + message + "\n한국어로 고칠 답변: " + reply + "\n한국어 답변만 출력하세요." }
+            ]
+          }),
+          signal: AbortSignal.timeout(45000)
+        });
+        if (correction.ok) {
+          const corrected = await correction.json();
+          const candidate = String(corrected.message?.content || "").trim();
+          if (candidate && !/[\u3400-\u9fff\u3040-\u30ff]/u.test(candidate)) reply = candidate;
+          else reply = "죄송해요. 한국어 답변을 만들지 못했어요. 한 번만 다시 말씀해 주세요.";
+        } else {
+          reply = "죄송해요. 한국어 답변을 만들지 못했어요. 한 번만 다시 말씀해 주세요.";
+        }
+      } catch (error) {
+        reply = "죄송해요. 한국어 답변을 만들지 못했어요. 한 번만 다시 말씀해 주세요.";
+      }
+    }
     return { reply, sources: [] };
   };
 })();

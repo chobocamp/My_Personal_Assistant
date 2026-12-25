@@ -1,4 +1,4 @@
-const CACHE = "today-assistant-v43";
+const CACHE = "today-assistant-v44";
 const FILES = ["./", "./index.html", "./assistant-lock.js", "./manifest.json", "./assistant-icon.svg", "./local-assistant.js"];
 self.addEventListener("install", event => event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(FILES)).then(() => self.skipWaiting())));
 self.addEventListener("activate", event => event.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(key => key !== CACHE).map(key => caches.delete(key)))).then(() => self.clients.claim())));
