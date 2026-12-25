@@ -1,4 +1,73 @@
 // Netlify 환경 변수: GEMINI_API_KEY (필수), GEMINI_MODEL (선택)
+// ANTHROPIC_API_KEY (선택, 유료: 한도 초과 시 Claude 웹 검색), ANTHROPIC_MODEL (선택)
+// GROQ_API_KEY (선택: 제미나이 사용량 소진 시 Groq 무료 요금제로 전환), GROQ_MODEL (선택)
+
+// 제미나이 한도 초과 때 쓰는 Claude 호출 (웹 검색 가능)
+async function askClaude({ apiKey, system, history, message, webSearch }) {
+  const messages = history
+    .map(x => ({ role: x.role === "model" ? "assistant" : "user", content: x.parts[0].text }))
+    .filter(x => x.content.trim());
+  while (messages[0]?.role === "assistant") messages.shift();
+  messages.push({ role: "user", content: message });
+
+  const response = await fetch("https://api.anthropic.com/v1/messages", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "x-api-key": apiKey, "anthropic-version": "2023-06-01" },
+    signal: AbortSignal.timeout(18000),
+    body: JSON.stringify({
+      model: process.env.ANTHROPIC_MODEL || "claude-haiku-5-5",
+      max_tokens: 2000,
+      output_config: { effort: "low" },
+      system,
+      messages,
+      ...(webSearch ? { tools: [{ type: "web_search_20250305", name: "web_search", max_uses: 2 }] } : {})
+    })
+  });
+  const result = await response.json();
+  if (!response.ok) throw new Error(`Claude API ${response.status}: ${result.error?.message || ""}`);
+  const blocks = (result.content || []).filter(b => b.type === "text");
+  const reply = blocks.map(b => b.text).join("").trim();
+  if (!reply) throw new Error("Claude returned no text");
+  const sources = [...new Map(blocks.flatMap(b => b.citations || []).filter(c => c.url)
+    .map(c => [c.url, { title: String(c.title || c.url).slice(0, 200), url: c.url }])).values()].slice(0, 5);
+  return { reply, sources };
+}
+
+// 제미나이 한도 초과 때 쓰는 Groq 호출 (검색 질문은 Groq 내장 웹 검색 사용)
+async function askGroq({ apiKey, system, history, message, webSearch }) {
+  const call = async (search, note) => {
+    const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
+      signal: AbortSignal.timeout(search ? 16000 : 8000),
+      body: JSON.stringify({
+        model: process.env.GROQ_MODEL || "openai/gpt-oss-120b",
+        messages: [
+          { role: "system", content: system + note },
+          // 무료 한도(분당 토큰)를 아끼려고 최근 대화만 짧게 보냄
+          ...history.slice(-4).map(x => ({ role: x.role === "model" ? "assistant" : "user", content: x.parts[0].text.slice(0, 500) })),
+          { role: "user", content: message }
+        ],
+        reasoning_effort: "low",
+        max_completion_tokens: 1500,
+        ...(search ? { tools: [{ type: "browser_search" }], tool_choice: "required" } : {})
+      })
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(`Groq API ${response.status}: ${result.error?.message || ""}`);
+    // 검색 결과에 붙는 【0†L2】 같은 출처 표시는 음성으로 읽지 않게 지움
+    const reply = String(result.choices?.[0]?.message?.content || "").replace(/【[^】]*】/g, "").trim();
+    if (!reply) throw new Error("Groq returned no text");
+    return { reply, sources: [] };
+  };
+
+  if (webSearch) {
+    try { return await call(true, ""); }
+    catch (error) { console.error("Groq web search failed:", error.message); }
+  }
+  return call(false, webSearch ? "\n지금은 웹 검색에 실패했다. 확인할 수 없는 내용은 추측하지 말고 검색하지 못했다고 말한다." : "");
+}
+
 exports.handler = async (event) => {
   if (event.httpMethod === "GET") return { statusCode: 200, headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ok: true, service: "Gemini assistant" }) };
   if (event.httpMethod !== "POST") return { statusCode: 405, headers: { "Content-Type": "application/json" }, body: JSON.stringify({ error: "POST 요청만 지원합니다." }) };
@@ -31,6 +100,7 @@ exports.handler = async (event) => {
     });
     let response;
     let requestError;
+    let quotaExceeded = false;
     for (let attempt = 0; attempt < models.length; attempt++) {
       try {
         response = await fetch(models[attempt], {
@@ -40,12 +110,31 @@ exports.handler = async (event) => {
           signal: AbortSignal.timeout(12000),
           body: requestBody
         });
+        if (response.status === 429) quotaExceeded = true;
         if (response.ok || (response.status !== 503 && response.status !== 429)) break;
       } catch (error) {
         requestError = error;
         if (error.name !== "TimeoutError" && error.name !== "AbortError") throw error;
       }
       if (attempt < models.length - 1) await new Promise(resolve => setTimeout(resolve, 700));
+    }
+
+    // 제미나이 사용량 초과(429): Claude(키가 있으면) → Groq 순서로 전환
+    const backups = [
+      ["Claude", process.env.ANTHROPIC_API_KEY, askClaude],
+      ["Groq", process.env.GROQ_API_KEY, askGroq]
+    ].filter(([, key]) => key);
+    if (quotaExceeded && !response?.ok && backups.length) {
+      for (const [name, key, ask] of backups) {
+        try {
+          const answer = await ask({ apiKey: key, system, history, message: message.trim(), webSearch: context.webSearch === true });
+          console.log(`Gemini quota exceeded: answered by ${name}`);
+          return { statusCode: 200, body: JSON.stringify(answer) };
+        } catch (error) {
+          console.error(error.message);
+        }
+      }
+      return { statusCode: 502, body: JSON.stringify({ error: "Gemini 사용량이 초과됐고 예비 AI 연결도 실패했어요. API 키와 잔액을 확인해 주세요." }) };
     }
     if (!response && requestError) throw requestError;
     const result = await response.json();
